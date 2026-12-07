@@ -3,10 +3,11 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.geom.*;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
-/** Quiz Master: a modern, custom-painted Swing quiz with instant answer feedback. */
+/** Quiz Master: a modern, custom-painted Swing quiz with instant explanations and a mistake review screen. */
 public class QuizApplication {
     // ---- Palette ----
     private static final Color BG_TOP = new Color(9, 13, 28);
@@ -25,6 +26,18 @@ public class QuizApplication {
 
     private static final String FAMILY = pickFamily();
 
+    private static class WrongAttempt {
+        final int questionNumber;
+        final QuestionBank.Question question;
+        final int chosenIndex;
+
+        WrongAttempt(int questionNumber, QuestionBank.Question question, int chosenIndex) {
+            this.questionNumber = questionNumber;
+            this.question = question;
+            this.chosenIndex = chosenIndex;
+        }
+    }
+
     // ---- State ----
     private JFrame frame;
     private CardLayout cardLayout;
@@ -34,7 +47,7 @@ public class QuizApplication {
     private JTextField nameField;
     private JLabel nameError;
 
-    private JLabel greetingLabel, progressLabel, scoreLabel, feedbackLabel;
+    private JLabel greetingLabel, progressLabel, scoreLabel, feedbackLabel, explanationLabel;
     private ProgressTrack progressTrack;
     private JTextArea questionArea;
     private final OptionCard[] optionCards = new OptionCard[4];
@@ -42,8 +55,14 @@ public class QuizApplication {
 
     private ScoreRing ring;
     private JLabel resultTitle, resultSub, valCorrect, valWrong, valPercent;
+    private GradientButton reviewButton;
+
+    private JLabel reviewHeaderSub;
+    private JPanel reviewListPanel;
+    private JScrollPane reviewScrollPane;
 
     private List<QuestionBank.Question> quizQuestions;
+    private final List<WrongAttempt> wrongAttempts = new ArrayList<>();
     private String playerName = "";
     private int questionIndex, score;
     private boolean answered, inQuiz;
@@ -61,8 +80,8 @@ public class QuizApplication {
 
         frame = new JFrame("Quiz Master");
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setSize(920, 700);
-        frame.setMinimumSize(new Dimension(800, 660));
+        frame.setSize(920, 720);
+        frame.setMinimumSize(new Dimension(800, 680));
         frame.setLocationRelativeTo(null);
 
         cardLayout = new CardLayout();
@@ -72,6 +91,7 @@ public class QuizApplication {
         cardPanel.add(createWelcomeScreen(), "welcome");
         cardPanel.add(createQuizScreen(), "quiz");
         cardPanel.add(createResultsScreen(), "results");
+        cardPanel.add(createReviewScreen(), "review");
 
         JPanel root = new JPanel(new BorderLayout()) {
             @Override protected void paintComponent(Graphics g) {
@@ -124,7 +144,7 @@ public class QuizApplication {
         logo.setAlignmentX(Component.CENTER_ALIGNMENT);
         JLabel eyebrow = centered("JAVA FUNDAMENTALS", 12, Font.BOLD, ACCENT);
         JLabel title = centered("Quiz Master", 38, Font.BOLD, TEXT);
-        JLabel desc = centered("Ten questions. Instant feedback. How well do you know Java?", 15, Font.PLAIN, MUTED);
+        JLabel desc = centered("Ten questions. Instant explanations. Review what you missed.", 15, Font.PLAIN, MUTED);
 
         nameField = new JTextField(20) {
             @Override protected void paintComponent(Graphics g) {
@@ -180,9 +200,9 @@ public class QuizApplication {
     }
 
     private JPanel createQuizScreen() {
-        JPanel page = new JPanel(new BorderLayout(0, 20));
+        JPanel page = new JPanel(new BorderLayout(0, 18));
         page.setOpaque(false);
-        page.setBorder(new EmptyBorder(28, 64, 28, 64));
+        page.setBorder(new EmptyBorder(26, 64, 26, 64));
 
         // Top: greeting + score chip, then progress
         greetingLabel = label("", 16, Font.BOLD, TEXT);
@@ -210,10 +230,10 @@ public class QuizApplication {
 
         // Centre: question + options
         RoundPanel card = new RoundPanel(26, CARD, CARD_BORDER);
-        card.setLayout(new BorderLayout(0, 22));
-        card.setBorder(new EmptyBorder(28, 32, 28, 32));
+        card.setLayout(new BorderLayout(0, 20));
+        card.setBorder(new EmptyBorder(26, 32, 26, 32));
 
-        questionArea = new JTextArea(3, 20) {
+        questionArea = new JTextArea(2, 20) {
             @Override protected void paintComponent(Graphics g) {
                 Graphics2D g2 = (Graphics2D) g.create();
                 g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
@@ -227,11 +247,11 @@ public class QuizApplication {
         questionArea.setLineWrap(true);
         questionArea.setWrapStyleWord(true);
         questionArea.setBorder(new EmptyBorder(0, 0, 0, 0));
-        questionArea.setFont(font(Font.BOLD, 22));
+        questionArea.setFont(font(Font.BOLD, 21));
         questionArea.setForeground(TEXT);
         card.add(questionArea, BorderLayout.NORTH);
 
-        JPanel choices = new JPanel(new GridLayout(4, 1, 0, 12));
+        JPanel choices = new JPanel(new GridLayout(4, 1, 0, 11));
         choices.setOpaque(false);
         for (int i = 0; i < 4; i++) {
             final int option = i;
@@ -242,15 +262,29 @@ public class QuizApplication {
         }
         card.add(choices, BorderLayout.CENTER);
 
-        // Bottom: feedback + next
+        // Bottom: status + explanation line on the left, next button on the right
         feedbackLabel = label(" ", 14, Font.BOLD, MUTED);
+        explanationLabel = label(" ", 13, Font.PLAIN, MUTED);
+
+        JPanel feedbackStack = new JPanel();
+        feedbackStack.setOpaque(false);
+        feedbackStack.setLayout(new BoxLayout(feedbackStack, BoxLayout.Y_AXIS));
+        feedbackStack.add(feedbackLabel);
+        feedbackStack.add(Box.createVerticalStrut(3));
+        feedbackStack.add(explanationLabel);
+
         nextButton = new GradientButton("NEXT QUESTION", false);
         nextButton.setFocusable(false);
         nextButton.addActionListener(e -> next());
+
+        JPanel buttonWrap = new JPanel(new GridBagLayout());
+        buttonWrap.setOpaque(false);
+        buttonWrap.add(nextButton);
+
         JPanel bottom = new JPanel(new BorderLayout(16, 0));
         bottom.setOpaque(false);
-        bottom.add(feedbackLabel, BorderLayout.CENTER);
-        bottom.add(nextButton, BorderLayout.EAST);
+        bottom.add(feedbackStack, BorderLayout.CENTER);
+        bottom.add(buttonWrap, BorderLayout.EAST);
 
         page.add(top, BorderLayout.NORTH);
         page.add(card, BorderLayout.CENTER);
@@ -281,8 +315,12 @@ public class QuizApplication {
         stats.setAlignmentX(Component.CENTER_ALIGNMENT);
         stats.setMaximumSize(new Dimension(Integer.MAX_VALUE, 76));
 
-        GradientButton again = new GradientButton("PLAY AGAIN", false);
+        reviewButton = new GradientButton("REVIEW MISTAKES", false);
+        reviewButton.addActionListener(e -> openReviewScreen());
+
+        GradientButton again = new GradientButton("PLAY AGAIN", true);
         again.addActionListener(e -> beginFreshQuiz());
+
         GradientButton change = new GradientButton("CHANGE PLAYER", true);
         change.addActionListener(e -> {
             inQuiz = false;
@@ -290,14 +328,16 @@ public class QuizApplication {
             nameField.selectAll();
             nameField.requestFocusInWindow();
         });
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 0));
+
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
         buttons.setOpaque(false);
+        buttons.add(reviewButton);
         buttons.add(again);
         buttons.add(change);
         buttons.setAlignmentX(Component.CENTER_ALIGNMENT);
         buttons.setMaximumSize(new Dimension(Integer.MAX_VALUE, 52));
 
-        card.add(Box.createRigidArea(new Dimension(440, 0)));
+        card.add(Box.createRigidArea(new Dimension(520, 0)));
         card.add(eyebrow); card.add(Box.createVerticalStrut(12));
         card.add(ring); card.add(Box.createVerticalStrut(12));
         card.add(resultTitle); card.add(Box.createVerticalStrut(6));
@@ -306,6 +346,116 @@ public class QuizApplication {
         card.add(buttons);
         page.add(card);
         return page;
+    }
+
+    private JPanel createReviewScreen() {
+        JPanel page = new JPanel(new BorderLayout(0, 18));
+        page.setOpaque(false);
+        page.setBorder(new EmptyBorder(26, 56, 26, 56));
+
+        // Header
+        JPanel headerLeft = new JPanel();
+        headerLeft.setOpaque(false);
+        headerLeft.setLayout(new BoxLayout(headerLeft, BoxLayout.Y_AXIS));
+        JLabel eyebrow = label("MISTAKE REVIEW", 12, Font.BOLD, ACCENT);
+        JLabel title = label("Questions You Missed", 26, Font.BOLD, TEXT);
+        reviewHeaderSub = label("", 14, Font.PLAIN, MUTED);
+        headerLeft.add(eyebrow);
+        headerLeft.add(Box.createVerticalStrut(4));
+        headerLeft.add(title);
+        headerLeft.add(Box.createVerticalStrut(2));
+        headerLeft.add(reviewHeaderSub);
+
+        GradientButton backBtn = new GradientButton("BACK TO RESULTS", true);
+        backBtn.addActionListener(e -> cardLayout.show(cardPanel, "results"));
+        JPanel backWrap = new JPanel(new GridBagLayout());
+        backWrap.setOpaque(false);
+        backWrap.add(backBtn);
+
+        JPanel header = new JPanel(new BorderLayout(16, 0));
+        header.setOpaque(false);
+        header.add(headerLeft, BorderLayout.CENTER);
+        header.add(backWrap, BorderLayout.EAST);
+
+        // Scrollable list of missed questions
+        reviewListPanel = new JPanel();
+        reviewListPanel.setOpaque(false);
+        reviewListPanel.setLayout(new BoxLayout(reviewListPanel, BoxLayout.Y_AXIS));
+
+        reviewScrollPane = new JScrollPane(reviewListPanel);
+        reviewScrollPane.setOpaque(false);
+        reviewScrollPane.getViewport().setOpaque(false);
+        reviewScrollPane.setBorder(BorderFactory.createEmptyBorder());
+        reviewScrollPane.getVerticalScrollBar().setUnitIncrement(16);
+
+        // Footer actions
+        GradientButton playAgain = new GradientButton("PLAY AGAIN", false);
+        playAgain.addActionListener(e -> beginFreshQuiz());
+        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        footer.setOpaque(false);
+        footer.add(playAgain);
+
+        page.add(header, BorderLayout.NORTH);
+        page.add(reviewScrollPane, BorderLayout.CENTER);
+        page.add(footer, BorderLayout.SOUTH);
+        return page;
+    }
+
+    private void openReviewScreen() {
+        reviewListPanel.removeAll();
+        reviewHeaderSub.setText(wrongAttempts.size() + " missed out of " + quizQuestions.size() + " questions — review the explanations below.");
+
+        for (WrongAttempt attempt : wrongAttempts) {
+            reviewListPanel.add(buildReviewCard(attempt));
+            reviewListPanel.add(Box.createVerticalStrut(14));
+        }
+
+        reviewListPanel.revalidate();
+        reviewListPanel.repaint();
+        SwingUtilities.invokeLater(() -> reviewScrollPane.getVerticalScrollBar().setValue(0));
+        cardLayout.show(cardPanel, "review");
+    }
+
+    private RoundPanel buildReviewCard(WrongAttempt attempt) {
+        RoundPanel item = new RoundPanel(20, CARD, CARD_BORDER);
+        item.setLayout(new BoxLayout(item, BoxLayout.Y_AXIS));
+        item.setBorder(new EmptyBorder(18, 22, 18, 22));
+        item.setAlignmentX(Component.LEFT_ALIGNMENT);
+        item.setMaximumSize(new Dimension(Integer.MAX_VALUE, 260));
+
+        JLabel qNum = label("QUESTION " + attempt.questionNumber, 11, Font.BOLD, ACCENT);
+        qNum.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel qText = label("<html><body style='width:660px'>" + escapeHtml(attempt.question.text) + "</body></html>", 16, Font.BOLD, TEXT);
+        qText.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        String wrongLetter = String.valueOf((char) ('A' + attempt.chosenIndex));
+        String wrongOpt = attempt.question.options[attempt.chosenIndex];
+        JLabel yourAns = label("✗  Your answer: " + wrongLetter + ") " + wrongOpt, 14, Font.BOLD, BAD);
+        yourAns.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        String rightLetter = String.valueOf((char) ('A' + attempt.question.correctAnswer));
+        String rightOpt = attempt.question.options[attempt.question.correctAnswer];
+        JLabel correctAns = label("✓  Correct answer: " + rightLetter + ") " + rightOpt, 14, Font.BOLD, GOOD);
+        correctAns.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel exp = label("<html><body style='width:660px'><i>" + escapeHtml(attempt.question.explanation) + "</i></body></html>", 13, Font.PLAIN, MUTED);
+        exp.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        item.add(qNum);
+        item.add(Box.createVerticalStrut(4));
+        item.add(qText);
+        item.add(Box.createVerticalStrut(10));
+        item.add(yourAns);
+        item.add(Box.createVerticalStrut(4));
+        item.add(correctAns);
+        item.add(Box.createVerticalStrut(8));
+        item.add(exp);
+        return item;
+    }
+
+    private static String escapeHtml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     private RoundPanel statChip(String caption, JLabel value) {
@@ -337,6 +487,7 @@ public class QuizApplication {
 
     private void beginFreshQuiz() {
         quizQuestions = QuestionBank.getRandomBatch();
+        wrongAttempts.clear();
         questionIndex = 0;
         score = 0;
         scoreLabel.setText("SCORE  0");
@@ -360,6 +511,7 @@ public class QuizApplication {
         }
         feedbackLabel.setText("Pick an answer  (or press A–D)");
         feedbackLabel.setForeground(MUTED);
+        explanationLabel.setText(" ");
         nextButton.setText(questionIndex == quizQuestions.size() - 1 ? "SEE RESULTS" : "NEXT QUESTION");
         nextButton.setEnabled(false);
     }
@@ -369,7 +521,12 @@ public class QuizApplication {
         answered = true;
         QuestionBank.Question q = quizQuestions.get(questionIndex);
         boolean correct = picked == q.correctAnswer;
-        if (correct) score++;
+        if (correct) {
+            score++;
+        } else {
+            wrongAttempts.add(new WrongAttempt(questionIndex + 1, q, picked));
+        }
+
         for (int i = 0; i < 4; i++) {
             if (i == q.correctAnswer) optionCards[i].setState(OptionCard.State.CORRECT);
             else if (i == picked) optionCards[i].setState(OptionCard.State.WRONG);
@@ -382,6 +539,7 @@ public class QuizApplication {
             feedbackLabel.setText("Not quite – the answer is " + (char) ('A' + q.correctAnswer) + ".");
             feedbackLabel.setForeground(BAD);
         }
+        explanationLabel.setText(q.explanation);
         scoreLabel.setText("SCORE  " + score);
         progressTrack.setProgress((double) (questionIndex + 1) / quizQuestions.size(), true);
         nextButton.setEnabled(true);
@@ -399,15 +557,22 @@ public class QuizApplication {
         int total = quizQuestions.size();
         int pct = (int) Math.round(score * 100.0 / total);
         String head, sub;
-        if (pct >= 90) { head = "Outstanding"; sub = "You really know your Java."; }
+        if (pct == 100) { head = "Flawless"; sub = "100% accuracy — nothing to review!"; }
+        else if (pct >= 90) { head = "Outstanding"; sub = "You really know your Java."; }
         else if (pct >= 70) { head = "Great job"; sub = "Solid grasp of the fundamentals."; }
-        else if (pct >= 50) { head = "Good effort"; sub = "A bit more practice and you're there."; }
-        else { head = "Keep practicing"; sub = "Every attempt makes it stick. Try again!"; }
+        else if (pct >= 50) { head = "Good effort"; sub = "Review your missed questions to lock it in."; }
+        else { head = "Keep practicing"; sub = "Check the review screen to learn from each miss."; }
         resultTitle.setText(head + ", " + playerName + "!");
         resultSub.setText(sub);
         valCorrect.setText(String.valueOf(score));
         valWrong.setText(String.valueOf(total - score));
         valPercent.setText(pct + "%");
+
+        reviewButton.setEnabled(!wrongAttempts.isEmpty());
+        reviewButton.setText(wrongAttempts.isEmpty()
+                ? "NO MISTAKES"
+                : "REVIEW MISTAKES (" + wrongAttempts.size() + ")");
+
         cardLayout.show(cardPanel, "results");
         ring.play(score, total);
     }
@@ -486,12 +651,12 @@ public class QuizApplication {
         GradientButton(String text, boolean ghost) {
             super(text);
             this.ghost = ghost;
-            setFont(font(Font.BOLD, 14));
+            setFont(font(Font.BOLD, 13));
             setContentAreaFilled(false);
             setBorderPainted(false);
             setFocusPainted(false);
             setOpaque(false);
-            setBorder(new EmptyBorder(14, 30, 14, 30));
+            setBorder(new EmptyBorder(13, 22, 13, 22));
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             addMouseListener(new MouseAdapter() {
                 @Override public void mouseEntered(MouseEvent e) { hover = true; repaint(); }
